@@ -49,7 +49,7 @@ class AkapMonthly extends Model
 
     public function scopeGetMonthlyTickets($query, $month, $year, $isBuy = false, $tripRouteIds = [])
     {
-        return $query->select([
+        return $this->paidPassengerTickets($query)->select([
                 'tbh.booking_code',
                 'tbh.booker',
                 'tpp.ticket_number',
@@ -68,12 +68,7 @@ class AkapMonthly extends Model
                 'tb.tras_id',
                 'tb.date as buy_date',
             ])
-            ->from('tkt_booking_head as tbh')
-            ->join('tkt_booking as tb', 'tb.booking_code', '=', 'tbh.booking_code')
-            ->join('tkt_passenger_pcs as tpp', 'tpp.booking_id', '=', 'tb.id_no')
             ->leftJoin('fleet_type as ft', 'tpp.fleet_type', '=', 'ft.id')
-            ->where('tbh.payment_status', 1)
-            ->where('tpp.cancel', 0)
             
             ->when($isBuy, function ($q) use ($month, $year) {
                 return $q->whereMonth('tb.date', $month)
@@ -87,6 +82,15 @@ class AkapMonthly extends Model
             })
             ->orderBy('tbh.id', 'desc')
             ->get();
+    }
+
+    private function paidPassengerTickets($query)
+    {
+        return $query->from('tkt_booking_head as tbh')
+            ->join('tkt_booking as tb', 'tb.booking_code', '=', 'tbh.booking_code')
+            ->join('tkt_passenger_pcs as tpp', 'tpp.booking_id', '=', 'tb.id_no')
+            ->where('tbh.payment_status', 1)
+            ->where('tpp.cancel', 0);
     }
 
     public function scopeGetDailyTickets($query, $dateStart, $dateEnd, $isBuy = false, $tripRouteIds = [])
@@ -370,12 +374,41 @@ class AkapMonthly extends Model
 
     public function scopeGetAkapClassInfoList($query, $param)
     {
+        return $this->assignmentClassInfo($param)
+            ->where('tras.status', 1)
+            ->orderBy('tras.id')
+            ->get();
+    }
 
+    public function scopeGetInactiveClassInfoWithTickets($query, $param, array $scheduledAssignIds)
+    {
+        $monthStart = Carbon::create($param['year'], $param['month'], 1);
+        $nextMonth = $monthStart->copy()->addMonth();
+        $ticketAssignments = $this->paidPassengerTickets(DB::query())
+            ->select('tb.tras_id')
+            ->where('tb.booking_date', '>=', $monthStart->toDateString())
+            ->where('tb.booking_date', '<', $nextMonth->toDateString());
+
+        if (isset($param['trip_route_group'])) {
+            $ticketAssignments->whereIn('tb.trip_route_id', $param['trip_route_group']);
+        }
+
+        return $this->assignmentClassInfo($param)
+            ->where('tras.status', 0)
+            ->whereNotIn('tras.id', $scheduledAssignIds)
+            ->whereIn('tras.id', $ticketAssignments)
+            ->distinct()
+            ->orderBy('tras.id')
+            ->get();
+    }
+
+    private function assignmentClassInfo($param)
+    {
         $query = DB::table('trip as tr');
         if (isset($param['trip_route_group'])) {
             $query = $query->whereIn('tr.route', $param['trip_route_group']);
         }
-        $query = $query
+        return $query
             ->select(
                 'tr.route as trip_route_id',
                 'tr.trip_title as trip',
@@ -392,14 +425,7 @@ class AkapMonthly extends Model
             ->join('trip_assign AS tras', 'tr.trip_id', '=', 'tras.trip')
             ->join('fleet_registration AS fr', 'tras.fleet_registration_id', '=', 'fr.id')
             ->join('fleet_registration_type AS frt', 'fr.reg_no', '=', 'frt.registration')
-            ->join('fleet_type AS ft', 'frt.type', '=', 'ft.id')
-            ->where('tras.status', 1)
-            ->orderBy('tras.status', 'DESC')
-            ->orderBy('tras.id', 'ASC')
-            ->get();
-
-
-        return $query;
+            ->join('fleet_type AS ft', 'frt.type', '=', 'ft.id');
     }
 
     public function scopeGetTemporaryOff($query, $param)
@@ -526,37 +552,12 @@ class AkapMonthly extends Model
         $monthStart = Carbon::create($param['year'], $param['month'], 1)->startOfMonth()->toDateString();
         $monthEnd = Carbon::create($param['year'], $param['month'], 1)->endOfMonth()->toDateString();
 
-        $query = DB::table('trip as tr');
-
-        if (isset($param['trip_route_group'])) {
-            $query = $query->whereIn('tr.route', $param['trip_route_group']);
-        }
-        $query = $query
-            ->select(
-                'tr.route as trip_route_id',
-                'tr.trip_title as trip',
-                'tras.fleet_registration_id',
-                'tras.status',
-                'tras.id as tras_id',
-                'tras.assign_time',
-                'fr.reg_no as bus',
-                'frt.registration',
-                'ft.id as fleet_type',
-                'ft.type',
-                'ft.total_seat',
-                'tat.date',
-                'tat.date_finish',
-            )
-            ->join('trip_assign AS tras', 'tr.trip_id', '=', 'tras.trip')
+        return $this->assignmentClassInfo($param)
+            ->addSelect('tat.date', 'tat.date_finish')
             ->join('trip_assign_temporary AS tat', 'tras.id', '=', 'tat.assign_id')
-            ->join('fleet_registration AS fr', 'tras.fleet_registration_id', '=', 'fr.id')
-            ->join('fleet_registration_type AS frt', 'fr.reg_no', '=', 'frt.registration')
-            ->join('fleet_type AS ft', 'frt.type', '=', 'ft.id')
             ->where('tras.status', 0)
             ->where('tat.date', '<=', $monthEnd)
             ->where('tat.date_finish', '>=', $monthStart)
             ->get();
-
-        return $query;
     }
 }

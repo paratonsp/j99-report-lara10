@@ -184,6 +184,11 @@ class AkapMonthlyReportController extends Controller
             $classInfo->push($item);
         }
 
-        return $classInfo;
+        // Include inactive assignments missing from the schedule so the view can
+        // count their capacity on the departure dates with tickets.
+        return $classInfo->merge(AkapMonthly::getInactiveClassInfoWithTickets(
+            $reportData,
+            $tempOnClassInfo->pluck('tras_id')->unique()->values()->all(),
+        ));
     }
 }

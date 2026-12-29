@@ -387,7 +387,6 @@ $endYear = date('Y') + 1;
      * @property {number} fleet_type
      * @property {string} type
      * @property {number} total_seat
-     * @property {number} days_active
      */
 
     /**
@@ -468,7 +467,7 @@ $endYear = date('Y') + 1;
 
     // status=1: active by default, off when in class_temp_off
     // status=0: inactive by default, on when in class_temp_on
-    var isBusOffOnDay = function (bus, day) {
+    var isScheduledOffOnDay = function (bus, day) {
         if (bus.status === 1) {
             return reportData.class_temp_off.some(function (off) {
                 return off.fleet_registration_id === bus.fleet_registration_id
@@ -487,21 +486,20 @@ $endYear = date('Y') + 1;
 
     // tickets per tras_id per day (count seats = 1 per ticket record)
     var ticketsByTrasDay = reportData.getTicket.reduce(function (acc, t) {
-        var day = new Date(t.departure_date).getDate();
+        var day = Number(t.departure_date.slice(8, 10));
         var key = t.tras_id + '_' + day;
         acc[key] = (acc[key] || 0) + 1;
         return acc;
     }, {});
 
-    // Count active days day-by-day instead of subtracting temp_off ranges, so
-    // duplicate/overlapping temp_off records aren't subtracted twice. A day the
-    // schedule marks off (or a spare bus without temp_on) still counts as active
-    // when tickets were sold for it — the bus ran, so its seats belong in the
-    // capacity. Otherwise those tickets push occupancy over 100%.
+    var isBusOpenOnDay = function (bus, day) {
+        return Boolean(ticketsByTrasDay[bus.tras_id + '_' + day]) || !isScheduledOffOnDay(bus, day);
+    };
+
     var calcActiveDays = function (item) {
         var active = 0;
         for (var d = 1; d <= reportData.total_days; d++) {
-            if (!isBusOffOnDay(item, d) || ticketsByTrasDay[item.tras_id + '_' + d]) active++;
+            if (isBusOpenOnDay(item, d)) active++;
         }
         return active;
     };
@@ -509,7 +507,7 @@ $endYear = date('Y') + 1;
     // Group per trip assign, not per bus label. One bus can serve several trips
     // (and several assigns can share a reg_no), so keying on item.bus summed the
     // capacity of every one of them into a single row — a bus on three assigns
-    // showed 3x its real seat count. Everything downstream (isBusOffOnDay,
+    // showed 3x its real seat count. Everything downstream (isBusOpenOnDay,
     // calcActiveDays, ticketsByTrasDay) already keys on tras_id, so this makes the
     // whole table consistent.
     var classInfoGrouped = Object.values(reportData.class_info.reduce(function (acc, item) {
@@ -936,9 +934,6 @@ $endYear = date('Y') + 1;
     // Build header rows
     var trDate = document.getElementById('occupacyRateDate');
     var trDetail = document.getElementById('occupacyRateDetail');
-    var isDayAnyOff = function (d) {
-        return classInfoGrouped.some(function (bus) { return isBusOffOnDay(bus, d); });
-    };
 
     days.forEach(function (d) {
         var th = document.createElement('th');
@@ -961,10 +956,9 @@ $endYear = date('Y') + 1;
     tbody.innerHTML = classInfoGrouped.map(function (bus) {
         var row = '<tr><td>' + bus.bus + '</td><td>' + bus.trip + '</td>';
         days.forEach(function (d) {
-            var off = isBusOffOnDay(bus, d);
+            var off = !isBusOpenOnDay(bus, d);
             var sold = ticketsByTrasDay[bus.tras_id + '_' + d] || 0;
-            // A bus that sold tickets for the day ran that day, whatever the schedule says.
-            var maxSeat = (off && sold === 0) ? 0 : bus.total_seat;
+            var maxSeat = off ? 0 : bus.total_seat;
             var pct = maxSeat > 0 ? ((sold / maxSeat) * 100).toFixed(0) + '%' : '0';
             var offStyle = off ? ' style="background-color:#fffde7;"' : '';
             row += '<td class="text-center"' + offStyle + '>' + maxSeat + '</td>'

@@ -49,7 +49,8 @@ class AkapMonthly extends Model
 
     public function scopeGetMonthlyTickets($query, $month, $year, $isBuy = false, $tripRouteIds = [])
     {
-        return $this->paidPassengerTickets($query)->select([
+        $dateColumn = $isBuy ? 'tb.date' : 'tb.booking_date';
+        $tickets = $this->paidPassengerTickets($query)->select([
                 'tbh.booking_code',
                 'tbh.booker',
                 'tpp.ticket_number',
@@ -69,19 +70,21 @@ class AkapMonthly extends Model
                 'tb.date as buy_date',
             ])
             ->leftJoin('fleet_type as ft', 'tpp.fleet_type', '=', 'ft.id')
-            
-            ->when($isBuy, function ($q) use ($month, $year) {
-                return $q->whereMonth('tb.date', $month)
-                        ->whereYear('tb.date', $year);
-            }, function ($q) use ($month, $year) {
-                return $q->whereMonth('tb.booking_date', $month)
-                        ->whereYear('tb.booking_date', $year);
-            })
             ->when(!empty($tripRouteIds), function ($q) use ($tripRouteIds) {
                 return $q->whereIn('tb.trip_route_id', $tripRouteIds);
-            })
-            ->orderBy('tbh.id', 'desc')
-            ->get();
+            });
+
+        // Keep the existing behavior for inputs Carbon might normalize.
+        if (preg_match('/\A[1-9][0-9]{3}-(?:0?[1-9]|1[0-2])\z/', "$year-$month")) {
+            $monthStart = Carbon::create($year, $month, 1);
+            $nextMonth = $monthStart->copy()->addMonth();
+            $tickets->where($dateColumn, '>=', $monthStart->toDateString())
+                ->where($dateColumn, '<', $nextMonth->toDateString());
+        } else {
+            $tickets->whereMonth($dateColumn, $month)->whereYear($dateColumn, $year);
+        }
+
+        return $tickets->orderBy('tbh.id', 'desc')->get();
     }
 
     private function paidPassengerTickets($query)
@@ -384,8 +387,10 @@ class AkapMonthly extends Model
     {
         $monthStart = Carbon::create($param['year'], $param['month'], 1);
         $nextMonth = $monthStart->copy()->addMonth();
+        // Materialize one set of ticketed assignments for the month before joining fleet classes.
         $ticketAssignments = $this->paidPassengerTickets(DB::query())
             ->select('tb.tras_id')
+            ->distinct()
             ->where('tb.booking_date', '>=', $monthStart->toDateString())
             ->where('tb.booking_date', '<', $nextMonth->toDateString());
 
@@ -394,9 +399,9 @@ class AkapMonthly extends Model
         }
 
         return $this->assignmentClassInfo($param)
+            ->joinSub($ticketAssignments, 'ticket_assignments', 'ticket_assignments.tras_id', '=', 'tras.id')
             ->where('tras.status', 0)
             ->whereNotIn('tras.id', $scheduledAssignIds)
-            ->whereIn('tras.id', $ticketAssignments)
             ->distinct()
             ->orderBy('tras.id')
             ->get();
